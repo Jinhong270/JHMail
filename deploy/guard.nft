@@ -1,0 +1,21 @@
+table inet jhmail
+flush table inet jhmail
+table inet jhmail {
+    chain outbound {
+        type filter hook output priority filter; policy accept;
+        ct state established,related accept
+        oifname "lo" ip daddr 127.0.0.1 tcp dport { 18080, 18181 } meta skuid 0 accept
+        oifname "lo" ip daddr 127.0.0.1 tcp dport 18080 meta skuid "jhmail" meta skgid { "jhmail-web", "jhmail" } accept
+        oifname "lo" ip daddr 127.0.0.1 tcp dport 18181 meta skuid "jhmail" meta skgid "jhmail" accept
+        oifname "lo" ip daddr 127.0.0.1 tcp dport { 18080, 18181 } reject
+        meta skuid "jhmail" meta skgid "jhmail-web" reject
+        meta skuid "jhmail" meta skgid "jhmail" ip daddr 127.0.0.1 meta l4proto { udp, tcp } th dport 15353 accept
+        meta skuid "jhmail" meta skgid "jhmail" ip daddr { 127.0.0.53, 127.0.0.54 } meta l4proto { udp, tcp } th dport 53 accept
+        meta skuid "jhmail" fib daddr type local reject
+        meta skuid "jhmail" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4 } reject
+        meta skuid "jhmail" ip6 daddr { ::/128, ::1/128, fc00::/7, fe80::/10, ff00::/8 } reject
+        meta skuid "jhmail" meta skgid "jhmail-dns" meta l4proto { udp, tcp } th dport 53 accept
+        meta skuid "jhmail" meta skgid "jhmail" tcp dport { 25, 80, 443 } accept
+        meta skuid "jhmail" reject
+    }
+}

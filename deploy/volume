@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+image=/var/lib/jhmail.luks
+key=/etc/jhmail/volume.key
+data=/var/lib/jhmail
+device=/dev/mapper/jhmail
+case "$1" in
+  init)
+    [[ "$2" =~ ^[0-9]{4,7}$ ]] && (( 10#$2 >= 1024 )) || exit 1
+    for path in "$image" "$key" "$device" "$data"; do
+      if [[ -e "$path" || -L "$path" ]]; then echo "Refusing existing $path" >&2; exit 1; fi
+    done
+    free=$(df --output=avail -BM /var/lib | tail -1 | tr -cd '0-9')
+    (( free > 10#$2 + 1536 )) || { echo 'Insufficient disk headroom' >&2; exit 1; }
+    install -d -m 0700 "$data"
+    dd if=/dev/urandom of="$key" bs=64 count=1 status=none conv=excl
+    fallocate -l "${2}M" "$image"
+    chmod 0600 "$image" "$key"
+    cryptsetup luksFormat --type luks2 --batch-mode --pbkdf argon2id --pbkdf-memory 65536 --pbkdf-force-iterations 4 --pbkdf-parallel 1 --key-file "$key" "$image"
+    cryptsetup open --key-file "$key" "$image" jhmail
+    trap 'cryptsetup close jhmail' EXIT
+    mkfs.ext4 -q -E nodiscard -m 2 -L JHMail "$device"
+    ;;
+  start)
+    test ! -L "$data"
+    test -f "$image"
+    test -f "$key"
+    test ! -e "$device"
+    ! mountpoint -q "$data" || exit 1
+    cryptsetup open --key-file "$key" "$image" jhmail
+    if ! mount -o nodev,nosuid,noexec,noatime "$device" "$data"; then
+      cryptsetup close jhmail
+      exit 1
+    fi
+    ;;
+  stop)
+    if mountpoint -q "$data"; then
+      test "$(findmnt -nr -o SOURCE -T "$data")" = "$device"
+      umount "$data"
+    fi
+    if [[ -e "$device" ]]; then cryptsetup close jhmail; fi
+    ;;
+  *) exit 1 ;;
+esac

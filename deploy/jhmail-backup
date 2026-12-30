@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+[[ $EUID -eq 0 ]] || { echo 'Run as root' >&2; exit 1; }
+if (( $# != 2 )); then echo 'Usage: jhmail-backup AGE-RECIPIENT /absolute/path/backup.tar.gz.age' >&2; exit 1; fi
+[[ "$1" =~ ^age1[a-z0-9]{58}$ ]] || { echo 'Use a native age public recipient' >&2; exit 1; }
+[[ "$2" = /*.age && ! -e "$2" && ! -L "$2" ]] || exit 1
+dest="$(realpath -m -- "$2")"
+case "$dest" in /var/lib/jhmail/*|/etc/jhmail/*) exit 1 ;; esac
+mountpoint -q /var/lib/jhmail
+test "$(findmnt -nro SOURCE /var/lib/jhmail)" = /dev/mapper/jhmail
+exec 9>/run/lock/jhmail-maintenance.lock
+flock -n 9
+systemctl is-active --quiet jhmail-core
+systemctl is-active --quiet jhmail-web
+tmp=$(mktemp -- "${dest}.XXXXXXXX")
+finish(){
+  rm -f -- "$tmp"
+  systemctl start jhmail-core jhmail-web
+}
+trap finish EXIT
+systemctl stop jhmail-web jhmail-core
+tar -czf - -C /var/lib/jhmail core web tls acme -C /etc/jhmail site.env | age -r "$1" >"$tmp"
+chmod 0600 "$tmp"
+sync "$tmp"
+ln "$tmp" "$dest"
+sha256sum "$dest"

@@ -1,0 +1,10 @@
+[Unit]
+Description=JHMail automatic TLS certificate renewal
+
+[Timer]
+OnCalendar=*-*-* 03,15:15:00
+RandomizedDelaySec=2400
+Persistent=true
+
+[Install]
+WantedBy=timers.target

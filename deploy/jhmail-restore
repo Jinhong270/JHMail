@@ -1,0 +1,148 @@
+#!/usr/bin/python3 -I
+import argparse
+import fcntl
+import grp
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import tarfile
+import tempfile
+
+data = Path("/var/lib/jhmail")
+trees = ("core", "web", "acme", "tls")
+site = Path("/etc/jhmail/site.env")
+
+
+def require(value, reason):
+    if not value:
+        raise SystemExit(reason)
+
+
+def empty_target():
+    for unit in ("jhmail-core", "jhmail-web", "jhmail-challenge"):
+        require(subprocess.check_output(["systemctl", "show", "-p", "ActiveState", "--value", unit],
+                                       text=True).strip() == "inactive", "Services must be stopped")
+    for tree in trees:
+        path = data / tree
+        require(not path.is_symlink() and path.is_dir() and not any(path.iterdir()),
+                "Restore requires empty directories from install.sh prepare")
+
+
+def extract(stream, stage):
+    seen = set()
+    links = []
+    with tarfile.open(fileobj=stream, mode="r|gz") as archive:
+        for entry in archive:
+            name = entry.name
+            parts = name.split("/")
+            require((parts[0] in trees or name == "site.env") and not any(p in ("", "..", ".") for p in parts)
+                    and name not in seen, "Unexpected archive path")
+            path = stage / name
+            require(path.parent.is_dir() and path.parent.resolve() == path.parent, "Unexpected parent")
+            seen.add(name)
+            if entry.isdir():
+                path.mkdir(mode=0o700)
+            elif entry.isfile():
+                with archive.extractfile(entry) as src, path.open("xb") as dst:
+                    shutil.copyfileobj(src, dst, length=131072)
+                require(path.stat().st_size == entry.size, "Truncated file")
+            elif entry.issym() and re.fullmatch(r"acme/config/live/jhmail/(cert|chain|fullchain|privkey)\.pem", name):
+                require(re.fullmatch(r"\.\./\.\./archive/jhmail/" + path.stem + r"[0-9]+\.pem", entry.linkname),
+                        "Unexpected certificate link")
+                links.append((path, entry.linkname))
+            else:
+                raise SystemExit("Unsupported backup entry")
+    for path, target in links:
+        require((path.parent / target).is_file(), "Missing certificate archive")
+        path.symlink_to(target)
+
+
+def verify(stage):
+    require((stage / "site.env").read_bytes() == site.read_bytes(), "Site settings differ")
+    for tree in trees:
+        require((stage / tree).is_dir(), "Missing data directory")
+    require(json.loads((stage / "core/config.json").read_bytes()), "Invalid core configuration")
+    db = stage / "core/core.db"
+    require(db.stat().st_size > 0, "Missing database")
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+        conn.execute("PRAGMA trusted_schema=OFF")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        require(conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "Database integrity check failed")
+    conn.close()
+    tls = stage / "tls"
+    public = subprocess.check_output(["openssl", "x509", "-in", tls / "fullchain.pem", "-pubkey", "-noout"])
+    require(public == subprocess.check_output(["openssl", "pkey", "-in", tls / "privkey.pem", "-pubout"],
+                                               stdin=subprocess.DEVNULL), "TLS key mismatch")
+    for name in ("fullchain.pem", "privkey.pem"):
+        require((tls / name).read_bytes() == (stage / "acme/config/live/jhmail" / name).read_bytes(),
+                "ACME certificate differs from installed certificate")
+
+
+def owners(stage):
+    account = pwd.getpwnam("jhmail")
+    web_gid = grp.getgrnam("jhmail-web").gr_gid
+    for tree in trees:
+        if tree in ("core", "web"):
+            uid, gid = account.pw_uid, web_gid if tree == "web" else account.pw_gid
+        else:
+            uid, gid = 0, account.pw_gid if tree == "tls" else 0
+        root = stage / tree
+        for parent, dirs, files in os.walk(root):
+            for name in ["", *files]:
+                path = Path(parent) / name
+                if path.is_symlink():
+                    continue
+                os.chown(path, uid, gid)
+                os.chmod(path, (0o700 if not name else 0o600) | ((0o050 if not name else 0o040) if tree == "tls" else 0))
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description="Verify or restore a JHMail age backup")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--apply", action="store_true")
+    parser.add_argument("identity", type=Path)
+    parser.add_argument("backup", type=Path)
+    args = parser.parse_args()
+    require(os.geteuid() == 0, "Root is required")
+    identity = args.identity.resolve(strict=True)
+    info = identity.stat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077, "Use a root-only age identity")
+    require(args.backup.is_file(), "Use a regular backup file")
+    require(subprocess.check_output(["findmnt", "-nro", "SOURCE", str(data)], text=True).strip() ==
+            "/dev/mapper/jhmail", "Encrypted storage is required")
+    with open("/run/lock/jhmail-maintenance.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.apply:
+            empty_target()
+        with tempfile.TemporaryDirectory(dir=data, prefix=".restore-") as folder:
+            stage = Path(folder)
+            with subprocess.Popen(["age", "-d", "-i", identity, args.backup.resolve()], stdout=subprocess.PIPE,
+                                  stdin=subprocess.DEVNULL) as proc:
+                try:
+                    extract(proc.stdout, stage)
+                    while proc.stdout.read(131072):
+                        pass
+                    require(proc.wait() == 0, "Backup authentication failed")
+                finally:
+                    proc.stdout.close()
+            verify(stage)
+            owners(stage)
+            print("Verified site, encrypted archive, SQLite integrity and TLS key pair")
+            if args.apply:
+                empty_target()
+                for tree in trees:
+                    (stage / tree).rename(data / tree)
+                os.sync()
+                print("Restored. Check certificate validity before starting services.")
+
+
+if __name__ == "__main__":
+    main()

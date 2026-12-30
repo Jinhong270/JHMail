@@ -1,0 +1,16 @@
+[Unit]
+Description=JHMail encrypted data volume
+After=local-fs.target
+Before=jhmail-core.service jhmail-web.service jhmail-dns.service
+RequiresMountsFor=/var/lib /etc/jhmail
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/jhmail/volume start
+ExecStop=/usr/local/lib/jhmail/volume stop
+TimeoutStartSec=120
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

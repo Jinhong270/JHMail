@@ -1,0 +1,33 @@
+[Unit]
+Description=JHMail local validating DNS resolver
+After=network-online.target jhmail-volume.service
+Wants=network-online.target
+BindsTo=jhmail-volume.service
+
+[Service]
+User=jhmail
+Group=jhmail-dns
+ExecStart=/usr/sbin/unbound -d -c /etc/unbound/jhmail.conf
+WorkingDirectory=/var/lib/unbound/jhmail
+Restart=always
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/unbound/jhmail
+InaccessiblePaths=/var/lib/jhmail /etc/jhmail
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+MemoryMax=48M
+TasksMax=12
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

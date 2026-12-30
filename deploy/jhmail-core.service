@@ -1,0 +1,56 @@
+[Unit]
+Description=JHMail mail transport, IMAP and storage
+After=network-online.target jhmail-volume.service jhmail-dns.service jhmail-guard.service
+Requires=jhmail-guard.service
+BindsTo=jhmail-volume.service
+Wants=network-online.target jhmail-dns.service
+StartLimitIntervalSec=180
+StartLimitBurst=6
+
+[Service]
+User=jhmail
+Group=jhmail
+WorkingDirectory=/var/lib/jhmail/core
+EnvironmentFile=/etc/jhmail/site.env
+Environment=STALWART_RECOVERY_MODE_BIND=127.0.0.1
+Environment=STALWART_RECOVERY_MODE_PORT=18181
+Environment=RAYON_NUM_THREADS=1 TOKIO_WORKER_THREADS=2 MALLOC_ARENA_MAX=2
+Environment=MALLOC_CONF=narenas:1,dirty_decay_ms:500,muzzy_decay_ms:0,background_thread:true,tcache_max:8192
+ExecStartPre=/usr/bin/test -s /var/lib/jhmail/core/config.json
+ExecStartPre=/usr/bin/test -s /var/lib/jhmail/core/core.db
+ExecStartPre=/usr/bin/test -s /var/lib/jhmail/tls/privkey.pem
+ExecStart=/usr/local/lib/jhmail/stalwart --config /var/lib/jhmail/core/config.json
+Restart=always
+RestartSec=4s
+TimeoutStopSec=65s
+UMask=0077
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/jhmail/core
+InaccessiblePaths=/var/lib/unbound/jhmail /var/lib/jhmail/web /etc/jhmail /var/lib/jhmail/acme
+TemporaryFileSystem=/tmp:rw,nodev,noexec,nosuid,size=32M,mode=1777
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+MemoryHigh=330M
+MemoryMax=440M
+TasksMax=80
+LimitNOFILE=8192
+LimitCORE=0
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

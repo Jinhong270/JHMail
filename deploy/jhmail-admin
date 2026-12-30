@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID -eq 0 ]] || { echo 'Run as root' >&2; exit 1; }
+source /etc/jhmail/site.env
+case "${1:-}" in
+  reset)
+    test -t 0 && test -t 1 || { echo 'Use an interactive terminal' >&2; exit 1; }
+    echo 'This replaces the primary administrator password, two-step verification and app passwords.'
+    unset secret confirmation
+    IFS= read -r -s -p "New password for admin@$JHMAIL_DOMAIN: " secret
+    printf '\n'
+    IFS= read -r -s -p "Confirm new password: " confirmation
+    printf '\n'
+    [[ "$secret" = "$confirmation" ]] || { echo 'Passwords do not match' >&2; exit 1; }
+    unset confirmation
+    [[ ${#secret} -ge 12 && ${#secret} -le 128 && ${secret:0:1} != '$' && ${secret:0:1} != '{' ]] || { echo 'Use 12 to 128 characters without a leading $ or {' >&2; exit 1; }
+    ;;
+  dns) ;;
+  *) echo 'Usage: jhmail-admin reset | dns' >&2; exit 1 ;;
+esac
+exec 9>/run/lock/jhmail-maintenance.lock
+flock -n 9
+mountpoint -q /var/lib/jhmail
+test "$(findmnt -nro SOURCE /var/lib/jhmail)" = /dev/mapper/jhmail
+test -s /var/lib/jhmail/core/config.json
+cd /var/lib/jhmail/core
+trap 'unset secret; systemctl start jhmail-core jhmail-web' EXIT
+systemctl stop jhmail-web jhmail-core
+printf '%s\n' "${secret:-}" | runuser -u jhmail -- python3 -I /usr/local/lib/jhmail/configure.py "$1" "$JHMAIL_DOMAIN" "$STALWART_HOSTNAME" "$JHMAIL_WEB" "$JHMAIL_IMAP"

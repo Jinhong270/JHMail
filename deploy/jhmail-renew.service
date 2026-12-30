@@ -1,0 +1,15 @@
+[Unit]
+Description=JHMail certificate maintenance
+After=network-online.target jhmail-volume.service jhmail-web.service
+Wants=network-online.target
+Requires=jhmail-volume.service
+ConditionPathExists=/var/lib/jhmail/tls/privkey.pem
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/jhmail/renew
+PrivateTmp=yes
+ProtectHome=yes
+UMask=0077
+LimitCORE=0
+TimeoutStartSec=900

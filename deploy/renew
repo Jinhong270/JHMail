@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+source /etc/jhmail/site.env
+cd /var/lib/jhmail
+mountpoint -q /var/lib/jhmail
+exec 9>/run/lock/jhmail-maintenance.lock
+flock -w 120 9
+args=(--webroot --webroot-path /var/lib/jhmail/challenges --config-dir /var/lib/jhmail/acme/config --logs-dir /var/lib/jhmail/acme/log --work-dir /var/lib/jhmail/acme/work --cert-name jhmail --non-interactive --agree-tos --email "postmaster@$JHMAIL_DOMAIN" --key-type ecdsa --preferred-challenges http-01 -d "$JHMAIL_WEB" -d "$STALWART_HOSTNAME" -d "$JHMAIL_IMAP")
+if [[ "${1:-}" = check ]]; then
+  exec certbot certonly "${args[@]}" --dry-run
+fi
+certbot certonly "${args[@]}" --keep-until-expiring --quiet
+live=/var/lib/jhmail/acme/config/live/jhmail
+openssl x509 -in "$live/fullchain.pem" -noout -checkend 86400
+for host in "$JHMAIL_WEB" "$STALWART_HOSTNAME" "$JHMAIL_IMAP"; do
+  openssl x509 -in "$live/fullchain.pem" -noout -checkhost "$host" | grep -q 'does match'
+done
+cmp <(openssl x509 -in "$live/fullchain.pem" -pubkey -noout) <(openssl pkey -in "$live/privkey.pem" -pubout)
+if ! cmp -s "$live/fullchain.pem" tls/fullchain.pem || ! cmp -s "$live/privkey.pem" tls/privkey.pem; then
+  for f in fullchain.pem privkey.pem; do
+    install -m 0640 -o root -g jhmail "$live/$f" "tls/$f.new"
+    mv -f "tls/$f.new" "tls/$f"
+  done
+  for service in jhmail-core jhmail-web; do
+    if systemctl is-active --quiet "$service"; then systemctl restart "$service"; fi
+  done
+fi

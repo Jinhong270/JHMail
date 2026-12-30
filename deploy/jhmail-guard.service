@@ -1,0 +1,14 @@
+[Unit]
+Description=JHMail service-specific network isolation
+After=network-pre.target nftables.service firewalld.service ufw.service
+Before=jhmail-core.service jhmail-web.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /usr/local/lib/jhmail/guard.nft
+ExecReload=/usr/sbin/nft -f /usr/local/lib/jhmail/guard.nft
+ExecStop=-/usr/sbin/nft delete table inet jhmail
+
+[Install]
+WantedBy=multi-user.target
